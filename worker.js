@@ -772,11 +772,13 @@ button{background:#dfc18b;color:#181a20;font-weight:700;cursor:pointer}
 button.ghost{background:#242b35;color:#e7e9ee}
 button.mini{width:auto;flex:none;padding:6px 12px;font-size:14px}
 .busy button{opacity:.55;pointer-events:none}
+#logout{opacity:1;pointer-events:auto;position:relative;z-index:2}
 .field{margin:10px 0}
 .field label{display:block;margin:0 0 6px;color:#aeb8c6;font-size:14px}
 .pair{display:grid;grid-template-columns:1fr 1fr;gap:8px;margin-top:10px}
 .server-search{display:grid;grid-template-columns:minmax(0,1fr) auto;gap:8px;align-items:end}
-.server-search button{width:auto;min-width:96px}
+.server-search .field{margin:0}
+.server-search button{width:auto;min-width:96px;height:50px;align-self:end}
 .hint{display:block;margin-top:10px}
 .seg{display:grid;grid-template-columns:repeat(3,1fr);gap:6px;margin:10px 0}
 .seg button{background:#171b22;color:#e7e9ee;padding:10px 4px;font-size:14px}
@@ -909,8 +911,8 @@ function showApp() { $('login').hidden = true; $('app').hidden = false; }
 async function api(action, extra) {
   let res, j = null;
   try {
-    res = await fetch('/', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(Object.assign({ action: action, token: token }, extra || {})) });
-  } catch (e) { throw Error('서버에 연결하지 못했습니다. 네트워크를 확인해 주세요.'); }
+    res = await fetch('/', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(Object.assign({ action: action, token: token }, extra || {})), signal: AbortSignal.timeout(20000) });
+  } catch (e) { throw Error(e && e.name === 'TimeoutError' ? '요청 시간이 초과됐습니다. 저장된 데이터가 있으면 다시 표시합니다.' : '서버에 연결하지 못했습니다. 네트워크를 확인해 주세요.'); }
   try { j = await res.json(); } catch (e) {}
   if (res.status === 401 && action !== 'login') { token = ''; store.del('lbToken'); showLogin(); throw Error('로그인이 만료되었습니다. 다시 접속해 주세요.'); }
   if (j && j.quota) { quota = j.quota; renderQuota(); }
@@ -953,14 +955,9 @@ async function fetchServers(list) {
     render();
     return refreshed.message;
   } catch (e) {
-    // 요청 실패 시 저장된 순위는 유지하고, 서버가 기록한 원인을 함께 보여준다.
-    try {
-      const latest = await api('load', { servers: [server], me: me ? me.uid : null, cachedFirst: true });
-      for (const p of latest.players) rows.set(p.uid, p);
-      info = {};
-      for (const item of latest.servers) info[item.server] = item;
-      render();
-    } catch {}
+    // 실패 뒤 추가 서버 요청을 기다리지 않고, 기존에 받은 랭킹을 유지한다.
+    info[server] = Object.assign({}, info[server], { rank_error: e.message });
+    renderInfo();
     return '랭킹 갱신 실패 · 저장된 순위가 있으면 표시 중 · ' + e.message;
   }
 }
@@ -1140,7 +1137,7 @@ $('lookup').onsubmit = e => {
 };
 $('q').oninput = () => { limit = PAGE; renderList(); };
 $('more').onclick = () => { limit += PAGE; renderList(); };
-$('logout').onclick = () => { token = ''; store.del('lbToken'); say(''); showLogin(); };
+$('logout').onclick = () => { token = ''; store.del('lbToken'); busy = false; document.body.classList.remove('busy'); say('로그아웃했습니다.'); showLogin(); };
 
 if (token) { showApp(); render(); run('저장된 데이터를 불러오는 중입니다.', () => fetchServers(picked)); }
 else showLogin();
