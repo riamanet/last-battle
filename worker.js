@@ -16,7 +16,7 @@ const rankingUrl = (server) => "https://lastasylum.gg/en/leaderboard/servers/" +
 const HOUR = 3600;
 const DAY = 86400;
 const RANK_INTERVAL = 12 * HOUR; // 서버별 공개 랭킹 자동 수집 주기
-const RANK_RETRY = HOUR; // 자동 수집 실패 후 재시도 간격
+const RANK_RETRY = 60; // 실패 후 수동·자동 재시도 간격(초)
 const RANK_MANUAL_GAP = 300; // 같은 서버 수동 새로고침 최소 간격
 const RANKS_PER_TICK = 1; // Cron 1회당 랭킹 수집 서버 수 (무료 플랜 CPU 한도 고려)
 const MIN_RANK_ROWS = 10; // 이보다 적게 읽히면 페이지 구조 변경으로 보고 저장하지 않는다
@@ -31,7 +31,7 @@ const LOGIN_MAX_FAILS = 10; // LOGIN_WINDOW 안에 이만큼 틀리면 그 시�
 const LOGIN_WINDOW = 600;
 const DEFAULT_LIMIT = 1000;
 const SESSION_DAYS = 30;
-const MAX_LOAD_SERVERS = 8; // 한 번의 요청으로 내려보내는 서버 수
+const MAX_LOAD_SERVERS = 1; // 비교 대상 서버는 한 곳
 const LAZY_RANKS = 2; // 화면 요청 중 즉시 수집해 주는 미수집 서버 수
 
 const SCHEMA_VERSION = "2";
@@ -507,7 +507,7 @@ async function fillMissing(env, servers, states) {
   const missing = servers
     .filter((s) => {
       const st = states.find((x) => x.server === s);
-      return st && st.rank_at == null && (st.rank_try_at == null || st.rank_try_at <= t - RANK_MANUAL_GAP);
+      return st && st.rank_at == null && (st.rank_try_at == null || st.rank_try_at <= t - RANK_RETRY);
     })
     .slice(0, LAZY_RANKS);
   if (!missing.length) return states;
@@ -518,7 +518,8 @@ async function fillMissing(env, servers, states) {
 async function actionLoad(env, b) {
   const servers = cleanServers(b.servers);
   const meUid = UID.test(String(b.me ?? "")) ? String(b.me) : null;
-  const states = await fillMissing(env, servers, await serverStates(env));
+  // 화면은 먼저 D1 캐시를 반환한다. 공개 랭킹 요청은 클라이언트가 캐시를 보여준 뒤 실행한다.
+  const states = b.cachedFirst ? await serverStates(env) : await fillMissing(env, servers, await serverStates(env));
   let players = [];
   if (servers.length) {
     players = (
@@ -576,9 +577,11 @@ async function actionLookup(env, b) {
 async function actionRanking(env, b) {
   const server = Number(b.server);
   if (!validServer(server)) throw new AppError("서버 번호를 확인해 주세요", 400);
-  const st = await env.DB.prepare("SELECT rank_try_at FROM servers WHERE server=?").bind(server).first();
-  if (st?.rank_try_at && st.rank_try_at > now() - RANK_MANUAL_GAP) {
-    throw new AppError("#" + server + " 서버는 방금 수집을 시도했습니다. 5분 뒤에 다시 눌러 주세요.", 429);
+  const st = await env.DB.prepare("SELECT rank_try_at,rank_error FROM servers WHERE server=?").bind(server).first();
+  const cooldown = st?.rank_error ? RANK_RETRY : RANK_MANUAL_GAP;
+  if (st?.rank_try_at && st.rank_try_at > now() - cooldown) {
+    const seconds = Math.max(1, cooldown - (now() - st.rank_try_at));
+    throw new AppError("#" + server + " 서버 조회 제한 · " + seconds + "초 후 다시 시도해 주세요.", 429);
   }
   const n = await collectRanking(env, server);
   return { message: "#" + server + " 서버 공개 랭킹 " + n + "명 갱신 · API 차감 없음" };
@@ -772,11 +775,9 @@ button.mini{width:auto;flex:none;padding:6px 12px;font-size:14px}
 .field{margin:10px 0}
 .field label{display:block;margin:0 0 6px;color:#aeb8c6;font-size:14px}
 .pair{display:grid;grid-template-columns:1fr 1fr;gap:8px;margin-top:10px}
+.server-search{display:grid;grid-template-columns:minmax(0,1fr) auto;gap:8px;align-items:end}
+.server-search button{width:auto;min-width:96px}
 .hint{display:block;margin-top:10px}
-.chips{display:grid;grid-template-columns:repeat(auto-fill,minmax(62px,1fr));gap:6px}
-.chips button{padding:10px 0;background:#171b22;color:#e7e9ee;font-weight:600}
-.chips button.mine{border-color:#dfc18b}
-.chips button.on{background:#dfc18b;color:#181a20;border-color:#dfc18b}
 .seg{display:grid;grid-template-columns:repeat(3,1fr);gap:6px;margin:10px 0}
 .seg button{background:#171b22;color:#e7e9ee;padding:10px 4px;font-size:14px}
 .seg button.on{background:#dfc18b;color:#181a20;border-color:#dfc18b}
@@ -834,16 +835,18 @@ footer{margin:18px 0 30px}
 
 <section class="card">
 <h2>상대 서버</h2>
-<div id="chips" class="chips"></div>
-<small class="hint">여러 서버를 함께 고를 수 있습니다. 저장된 데이터를 보여 주므로 API는 차감되지 않습니다.</small>
+<form id="serverSearch" class="server-search">
+<div class="field"><label for="targetServer">비교할 서버 번호</label><input id="targetServer" type="number" min="225" max="256" step="1" list="serverOptions" inputmode="numeric" placeholder="225~256" required></div>
+<button type="submit">검색</button>
+</form>
+<datalist id="serverOptions"></datalist>
+<small class="hint">서버 번호를 입력하고 검색하면 해당 서버 랭킹을 불러옵니다.</small>
 <div id="info"></div>
 </section>
 
 <section class="card">
 <h2>비교</h2>
 <input id="q" type="search" maxlength="80" placeholder="닉네임 또는 길드 검색" autocomplete="off">
-<div id="mode" class="seg"><button type="button" data-mode="all" class="on">전체</button><button type="button" data-mode="strong">나보다 강함</button><button type="button" data-mode="weak">나보다 약함</button></div>
-<select id="sort" aria-label="정렬"><option value="hero">영웅 총투력 높은 순</option><option value="near">나와 차이가 작은 순</option></select>
 <p id="summary" class="muted"></p>
 <div id="list"></div>
 <button id="more" type="button" class="ghost" hidden>더 보기</button>
@@ -883,9 +886,9 @@ let token = store.get('lbToken', '');
 let me = store.get('lbMe', null);
 if (!me || !/^\d{1,20}$/.test(String(me.uid)) || !okServer(me.server)) me = null;
 let picked = store.get('lbServers', []);
-picked = Array.isArray(picked) ? picked.filter(okServer) : [];
+picked = Array.isArray(picked) ? picked.filter(okServer).slice(0, 1) : [];
 let rows = new Map(), meRow = null, info = {}, quota = null, cron = null;
-let mode = 'all', limit = PAGE, busy = false, skew = 0;
+let limit = PAGE, busy = false, skew = 0;
 
 const fmt = n => Number(n).toLocaleString('ko-KR');
 const pad = n => (n < 10 ? '0' : '') + n;
@@ -925,17 +928,41 @@ async function run(label, fn) {
 }
 
 async function fetchServers(list) {
-  for (let i = 0; i < Math.max(1, list.length); i += 8) {
-    const j = await api('load', { servers: list.slice(i, i + 8), me: me ? me.uid : null });
-    for (const p of j.players) rows.set(p.uid, p);
+  const targets = Array.isArray(list) ? list.slice(0, 1) : [];
+  const j = await api('load', { servers: targets, me: me ? me.uid : null, cachedFirst: true });
+  for (const p of j.players) rows.set(p.uid, p);
+  info = {};
+  for (const state of j.servers) info[state.server] = state;
+  meRow = j.me || null;
+  cron = j.cron || null;
+  render(); // DB에 저장된 순위를 먼저 보여준다.
+
+  const server = targets[0];
+  const state = server ? info[server] : null;
+  const stale = state && state.rank_at && state.rank_at <= nowS() - RANK_INTERVAL;
+  if (!server || (state && state.rank_at && !stale)) return '';
+
+  try {
+    const refreshed = await api('ranking', { server: server });
+    const latest = await api('load', { servers: [server], me: me ? me.uid : null, cachedFirst: true });
+    for (const p of latest.players) rows.set(p.uid, p);
     info = {};
-    for (const s of j.servers) info[s.server] = s;
-    meRow = j.me || null;
-    cron = j.cron || null;
+    for (const item of latest.servers) info[item.server] = item;
+    meRow = latest.me || null;
+    cron = latest.cron || null;
+    render();
+    return refreshed.message;
+  } catch (e) {
+    // 요청 실패 시 저장된 순위는 유지하고, 서버가 기록한 원인을 함께 보여준다.
+    try {
+      const latest = await api('load', { servers: [server], me: me ? me.uid : null, cachedFirst: true });
+      for (const p of latest.players) rows.set(p.uid, p);
+      info = {};
+      for (const item of latest.servers) info[item.server] = item;
+      render();
+    } catch {}
+    return '랭킹 갱신 실패 · 저장된 순위가 있으면 표시 중 · ' + e.message;
   }
-  render();
-  const failed = picked.filter(s => info[s] && !info[s].rank_at);
-  return failed.length ? '아직 랭킹을 가져오지 못한 서버: ' + failed.map(s => '#' + s).join(', ') + ' · 잠시 후 새로고침해 주세요.' : '';
 }
 
 // 전체 투력 변동 기록으로 활동성을 추정한다.
@@ -969,25 +996,14 @@ function renderMe() {
   $('meMeta').textContent = r && r.hero != null ? (r.rank ? '서버 ' + r.rank + '위 · ' : '') + sourceText(r) : '';
 }
 
-function renderChips() {
-  for (const b of $('chips').children) {
-    const s = Number(b.dataset.server);
-    b.classList.toggle('on', picked.includes(s));
-    b.classList.toggle('mine', !!me && me.server === s);
-  }
-}
-
 function renderInfo() {
   const box = $('info'); box.replaceChildren();
-  for (const s of picked) {
-    const i = info[s] || {};
-    const line = el('div', '', 'line');
-    line.append(el('small', '#' + s + ' · ' + (i.rank_at
-      ? '랭킹 ' + (i.rank_count || 0) + '명 · ' + when(i.rank_at) + ' 수집 (' + ago(i.rank_at) + ')'
-      : '랭킹 미수집' + (i.rank_error ? ' · ' + i.rank_error : ''))));
-    const b = el('button', '새로고침', 'mini ghost'); b.type = 'button';
-    b.onclick = () => run('#' + s + ' 서버 공개 랭킹을 다시 읽는 중입니다.', async () => { const j = await api('ranking', { server: s }); await fetchServers([s]); return j.message; });
-    line.append(b); box.append(line);
+  for (const server of picked) {
+    const state = info[server] || {};
+    const text = state.rank_at
+      ? '랭킹 ' + (state.rank_count || 0) + '명 · ' + when(state.rank_at) + ' 수집 (' + ago(state.rank_at) + ')'
+      : '랭킹 미수집' + (state.rank_error ? ' · ' + state.rank_error : '');
+    box.append(el('small', '#' + server + ' · ' + text, state.rank_error ? 'act red' : ''));
   }
 }
 
@@ -1018,23 +1034,28 @@ function entry(p, my) {
   return e;
 }
 
+function powerBand(value) {
+  const n = Math.floor(Number(value));
+  if (!Number.isFinite(n) || n <= 0) return null;
+  const unit = 10 ** (String(n).length - 1);
+  return Math.floor(n / unit);
+}
+
 function renderList() {
   const my = meRow && meRow.hero != null ? meRow.hero : 0;
   const q = $('q').value.trim().toLowerCase();
   let list = Array.from(rows.values()).filter(p => picked.includes(p.server) && !(me && p.uid === me.uid));
   if (q) list = list.filter(p => p.nick.toLowerCase().includes(q) || (p.guild || '').toLowerCase().includes(q));
-  const strong = my ? list.filter(p => p.hero != null && p.hero > my).length : 0;
-  const weak = my ? list.filter(p => p.hero != null && p.hero < my).length : 0;
-  if (my && mode === 'strong') list = list.filter(p => p.hero != null && p.hero > my);
-  if (my && mode === 'weak') list = list.filter(p => p.hero != null && p.hero < my);
-  const key = p => (p.hero == null ? -1 : p.hero);
-  if (my && $('sort').value === 'near') list.sort((a, b) => Math.abs(key(a) - my) - Math.abs(key(b) - my));
-  else list.sort((a, b) => key(b) - key(a));
+  if (my) list = list.filter(p => p.hero != null && (p.hero >= my || powerBand(p.hero) === powerBand(my)));
+  const stronger = my ? list.filter(p => p.hero > my).length : 0;
+  const similar = my ? list.filter(p => p.hero < my && powerBand(p.hero) === powerBand(my)).length : 0;
+  if (my) list.sort((a, b) => Math.abs(a.hero - my) - Math.abs(b.hero - my) || (a.rank ?? 999) - (b.rank ?? 999));
+  else list.sort((a, b) => (b.hero ?? -1) - (a.hero ?? -1));
 
   const out = $('list'); out.replaceChildren();
-  if (!picked.length) $('summary').textContent = '위에서 상대 서버를 선택해 주세요.';
+  if (!picked.length) $('summary').textContent = '위에서 비교할 서버를 선택해 주세요.';
   else if (!my) $('summary').textContent = list.length + '명 · 내 캐릭터를 등록하면 투력 차이를 보여 줍니다.';
-  else $('summary').textContent = '서버 ' + picked.length + '곳 · ' + list.length + '명 표시 · 나보다 강함 ' + strong + '명 · 약함 ' + weak + '명';
+  else $('summary').textContent = list.length + '명 표시 · 나보다 강함 ' + stronger + '명 · 같은 투력대 ' + similar + '명';
   for (const p of list.slice(0, limit)) out.append(entry(p, my));
   $('more').hidden = list.length <= limit;
   $('more').textContent = '더 보기 (' + Math.max(0, list.length - limit) + '명 남음)';
@@ -1052,30 +1073,27 @@ function renderCron() {
     : '자동 수집 실행 기록이 아직 없습니다.';
 }
 
-function render() { renderMe(); renderChips(); renderInfo(); renderList(); renderQuota(); renderCron(); }
+function render() { renderMe(); renderInfo(); renderList(); renderQuota(); renderCron(); }
 
 // ---- 초기 화면 구성과 이벤트
 for (const id of ['meServer', 'lookServer']) {
   for (let s = MIN; s <= MAX; s++) { const o = el('option', '#' + s); o.value = s; $(id).append(o); }
 }
-for (let s = MIN; s <= MAX; s++) {
-  const b = el('button', String(s)); b.type = 'button'; b.dataset.server = s;
-  b.onclick = () => {
-    if (busy) return;
-    const i = picked.indexOf(s);
-    if (i >= 0) {
-      picked.splice(i, 1);
-      for (const p of Array.from(rows.values())) if (p.server === s) rows.delete(p.uid);
-      store.set('lbServers', picked); limit = PAGE; render(); return;
-    }
-    picked.push(s); picked.sort((a, b) => a - b); store.set('lbServers', picked); limit = PAGE; renderChips();
-    run('#' + s + ' 서버 데이터를 불러오는 중입니다.', () => fetchServers([s]));
-  };
-  $('chips').append(b);
-}
+for (let s = MIN; s <= MAX; s++) { const o = el('option'); o.value = s; $('serverOptions').append(o); }
+if (picked.length) $('targetServer').value = picked[0];
 $('meServer').value = Number(store.raw('lbMineServer')) || 252;
 $('meNick').value = store.raw('lbMineNick') || '';
 $('lookServer').value = 252;
+
+$('serverSearch').onsubmit = e => {
+  e.preventDefault();
+  if (busy) return;
+  const server = Number($('targetServer').value);
+  if (!okServer(server)) { showMsg('서버 번호는 225~256 사이로 입력해 주세요.', true); return; }
+  if (picked[0] !== server) rows = new Map(Array.from(rows.entries()).filter(([, p]) => p.server === server));
+  picked = [server]; store.set('lbServers', picked); limit = PAGE;
+  run('#' + server + ' 서버 순위를 불러오는 중입니다.', () => fetchServers([server]));
+};
 
 $('auth').onsubmit = e => {
   e.preventDefault();
@@ -1115,20 +1133,12 @@ $('lookup').onsubmit = e => {
     const p = j.player;
     if (!p) return j.message;
     rows.set(p.uid, p);
-    if (!picked.includes(p.server)) { picked.push(p.server); picked.sort((a, b) => a - b); store.set('lbServers', picked); await fetchServers([p.server]); rows.set(p.uid, p); }
+    if (picked[0] !== p.server) { picked = [p.server]; store.set('lbServers', picked); await fetchServers([p.server]); rows.set(p.uid, p); }
     $('q').value = p.nick; limit = PAGE; render();
     return j.message + ' · #' + p.server + ' ' + p.nick + (p.hero != null ? ' 영웅 총투력 ' + fmt(p.hero) : '');
   });
 };
 $('q').oninput = () => { limit = PAGE; renderList(); };
-$('sort').onchange = () => { limit = PAGE; renderList(); };
-for (const b of $('mode').children) {
-  b.onclick = () => {
-    mode = b.dataset.mode; limit = PAGE;
-    for (const x of $('mode').children) x.classList.toggle('on', x === b);
-    renderList();
-  };
-}
 $('more').onclick = () => { limit += PAGE; renderList(); };
 $('logout').onclick = () => { token = ''; store.del('lbToken'); say(''); showLogin(); };
 
