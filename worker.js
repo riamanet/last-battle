@@ -852,6 +852,7 @@ footer{margin:18px 0 30px}
 <h2>비교</h2>
 <input id="q" type="search" maxlength="80" placeholder="닉네임 또는 길드 검색" autocomplete="off">
 <p id="summary" class="muted"></p>
+<button id="exportCompare" type="button" class="ghost" hidden>비교 결과 이미지 저장</button>
 <div id="list"></div>
 <button id="more" type="button" class="ghost" hidden>더 보기</button>
 </section>
@@ -867,6 +868,7 @@ footer{margin:18px 0 30px}
 </form>
 <small class="hint">저장된 공개 서버 랭킹 상위 100위 안의 해당 길드원만 표시합니다. 순위는 확인된 길드원 중 영웅 총투력 순위입니다.</small>
 <p id="guildSummary" class="muted"></p>
+<button id="exportGuild" type="button" class="ghost" hidden>길드 순위 이미지 저장</button>
 <div id="guildList"></div>
 </section>
 
@@ -1069,6 +1071,7 @@ function renderList() {
   else if (!my) $('summary').textContent = list.length + '명 · 내 캐릭터를 등록하면 투력 차이를 보여 줍니다.';
   else $('summary').textContent = list.length + '명 표시 · 나보다 강함 ' + stronger + '명 · 같은 투력대 ' + similar + '명 · 서버 순위순';
   for (const p of list.slice(0, limit)) out.append(entry(p, my));
+  $('exportCompare').hidden = !out.children.length;
   $('more').hidden = list.length <= limit;
   $('more').textContent = '더 보기 (' + Math.max(0, list.length - limit) + '명 남음)';
 }
@@ -1162,6 +1165,58 @@ function renderGuild(server, guild) {
     e.append(el('div', '영웅 총투력 ' + fmt(p.hero), 'power'));
     out.append(e);
   });
+  $('exportGuild').hidden = !matches.length;
+}
+
+function saveResultImage(containerId, heading, subheading, filename) {
+  const entries = Array.from($(containerId).querySelectorAll('.entry'));
+  if (!entries.length) { say('저장할 결과가 없습니다.', true); return; }
+  const width = 1080, pad = 54, rowH = 122, headerH = 250, footerH = 76;
+  const canvas = document.createElement('canvas');
+  canvas.width = width; canvas.height = headerH + entries.length * rowH + footerH;
+  const ctx = canvas.getContext('2d');
+  ctx.fillStyle = '#171b22'; ctx.fillRect(0, 0, width, canvas.height);
+  ctx.fillStyle = '#dfc18b'; ctx.fillRect(pad, 44, 8, 105);
+  ctx.fillStyle = '#dfc18b'; ctx.font = '700 46px system-ui, sans-serif'; ctx.fillText('LAST BATTLE', pad + 28, 90);
+  ctx.fillStyle = '#f2f3f6'; ctx.font = '700 34px system-ui, sans-serif'; ctx.fillText(heading, pad + 28, 146);
+  ctx.fillStyle = '#aeb8c6'; ctx.font = '24px system-ui, sans-serif'; ctx.fillText(subheading, pad + 28, 190);
+  ctx.fillStyle = '#dfc18b'; ctx.font = '700 22px system-ui, sans-serif';
+  ctx.fillText('순위 / 유저', pad + 24, 232); ctx.fillText('영웅 총투력', width - pad - 270, 232);
+  entries.forEach((entry, i) => {
+    const y = headerH + i * rowH;
+    ctx.fillStyle = i % 2 ? '#202731' : '#242b35';
+    roundedRect(ctx, pad, y, width - pad * 2, rowH - 8, 14); ctx.fill();
+    const name = entry.querySelector('strong')?.textContent?.trim() || '유저';
+    const rank = entry.querySelector('.line small')?.textContent?.trim() || '';
+    const power = entry.querySelector('.power')?.textContent?.trim() || '영웅 총투력 미확인';
+    const detail = Array.from(entry.querySelectorAll('.up,.down,.muted,.act')).map(n => n.textContent.trim()).filter(Boolean).join(' · ');
+    ctx.fillStyle = '#f2f3f6'; ctx.font = '700 25px system-ui, sans-serif';
+    const label = rank ? name + '  ·  ' + rank : name;
+    ctx.fillText(trimCanvasText(ctx, label, 550), pad + 22, y + 42);
+    ctx.fillStyle = '#dfc18b'; ctx.font = '700 26px system-ui, sans-serif';
+    ctx.textAlign = 'right'; ctx.fillText(power, width - pad - 22, y + 42); ctx.textAlign = 'left';
+    if (detail) { ctx.fillStyle = '#aeb8c6'; ctx.font = '20px system-ui, sans-serif'; ctx.fillText(trimCanvasText(ctx, detail, width - pad * 2 - 44), pad + 22, y + 82); }
+  });
+  const y = headerH + entries.length * rowH + 25;
+  ctx.fillStyle = '#aeb8c6'; ctx.font = '18px system-ui, sans-serif';
+  ctx.fillText('LAST BATTLE · ' + new Date().toLocaleString('ko-KR'), pad + 8, y);
+  canvas.toBlob(blob => {
+    if (!blob) { say('이미지 파일을 만들지 못했습니다.', true); return; }
+    const url = URL.createObjectURL(blob), a = document.createElement('a');
+    a.href = url; a.download = filename + '.png'; document.body.append(a); a.click(); a.remove();
+    setTimeout(() => URL.revokeObjectURL(url), 1500);
+    say('표 이미지를 저장했습니다.');
+  }, 'image/png');
+}
+
+function roundedRect(ctx, x, y, w, h, r) {
+  ctx.beginPath(); ctx.moveTo(x + r, y); ctx.arcTo(x + w, y, x + w, y + h, r);
+  ctx.arcTo(x + w, y + h, x, y + h, r); ctx.arcTo(x, y + h, x, y, r); ctx.arcTo(x, y, x + w, y, r); ctx.closePath();
+}
+function trimCanvasText(ctx, text, maxWidth) {
+  let value = String(text || '');
+  while (value && ctx.measureText(value).width > maxWidth) value = value.slice(0, -1);
+  return value === text ? value : value + '…';
 }
 
 $('auth').onsubmit = e => {
@@ -1209,6 +1264,8 @@ $('lookup').onsubmit = e => {
 };
 $('q').oninput = () => { limit = PAGE; renderList(); };
 $('more').onclick = () => { limit += PAGE; renderList(); };
+$('exportCompare').onclick = () => saveResultImage('list', '상대 서버 영웅 총투력 비교', '#' + (picked[0] || '') + ' 서버 · ' + $('summary').textContent, 'LAST-BATTLE-서버비교');
+$('exportGuild').onclick = () => saveResultImage('guildList', '비약쟁탈전 길드 순위', '#' + $('guildServer').value + ' 서버 · ' + $('guildName').value.trim() + ' · 길드 내 영웅 총투력순', 'LAST-BATTLE-길드순위');
 $('logout').onclick = () => { token = ''; store.del('lbToken'); busy = false; document.body.classList.remove('busy'); say('로그아웃했습니다.'); showLogin(); };
 
 if (token) { showApp(); render(); run('저장된 데이터를 불러오는 중입니다.', () => fetchServers(picked)); }
