@@ -1046,13 +1046,12 @@ function renderList() {
   if (my) list = list.filter(p => p.hero != null && (p.hero >= my || powerBand(p.hero) === powerBand(my)));
   const stronger = my ? list.filter(p => p.hero > my).length : 0;
   const similar = my ? list.filter(p => p.hero < my && powerBand(p.hero) === powerBand(my)).length : 0;
-  if (my) list.sort((a, b) => Math.abs(a.hero - my) - Math.abs(b.hero - my) || (a.rank ?? 999) - (b.rank ?? 999));
-  else list.sort((a, b) => (b.hero ?? -1) - (a.hero ?? -1));
+  list.sort((a, b) => (a.rank ?? Number.MAX_SAFE_INTEGER) - (b.rank ?? Number.MAX_SAFE_INTEGER) || (b.hero ?? -1) - (a.hero ?? -1));
 
   const out = $('list'); out.replaceChildren();
   if (!picked.length) $('summary').textContent = '위에서 비교할 서버를 선택해 주세요.';
   else if (!my) $('summary').textContent = list.length + '명 · 내 캐릭터를 등록하면 투력 차이를 보여 줍니다.';
-  else $('summary').textContent = list.length + '명 표시 · 나보다 강함 ' + stronger + '명 · 같은 투력대 ' + similar + '명';
+  else $('summary').textContent = list.length + '명 표시 · 나보다 강함 ' + stronger + '명 · 같은 투력대 ' + similar + '명 · 서버 순위순';
   for (const p of list.slice(0, limit)) out.append(entry(p, my));
   $('more').hidden = list.length <= limit;
   $('more').textContent = '더 보기 (' + Math.max(0, list.length - limit) + '명 남음)';
