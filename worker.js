@@ -780,6 +780,8 @@ button.mini{width:auto;flex:none;padding:6px 12px;font-size:14px}
 .server-search .field{margin:0}
 .server-search button{width:auto;min-width:96px;height:50px;align-self:end}
 .hint{display:block;margin-top:10px}
+.guild-search{display:grid;grid-template-columns:110px minmax(0,1fr);gap:8px;align-items:end}
+.guild-search button{grid-column:1/-1}
 .seg{display:grid;grid-template-columns:repeat(3,1fr);gap:6px;margin:10px 0}
 .seg button{background:#171b22;color:#e7e9ee;padding:10px 4px;font-size:14px}
 .seg button.on{background:#dfc18b;color:#181a20;border-color:#dfc18b}
@@ -852,6 +854,20 @@ footer{margin:18px 0 30px}
 <p id="summary" class="muted"></p>
 <div id="list"></div>
 <button id="more" type="button" class="ghost" hidden>더 보기</button>
+</section>
+
+<section class="card">
+<h2>비약쟁탈전 길드 검색</h2>
+<form id="guildSearch">
+<div class="guild-search">
+<div class="field"><label for="guildServer">서버</label><input id="guildServer" type="number" min="225" max="256" step="1" inputmode="numeric" placeholder="서버" required></div>
+<div class="field"><label for="guildName">길드명 또는 태그</label><input id="guildName" maxlength="80" placeholder="예: CROW" required></div>
+<button type="submit">길드 조회</button>
+</div>
+</form>
+<small class="hint">저장된 공개 서버 랭킹 상위 100위 안의 해당 길드원만 표시합니다. 순위는 확인된 길드원 중 영웅 총투력 순위입니다.</small>
+<p id="guildSummary" class="muted"></p>
+<div id="guildList"></div>
 </section>
 
 <details class="card">
@@ -1080,6 +1096,7 @@ if (picked.length) $('targetServer').value = picked[0];
 $('meServer').value = Number(store.raw('lbMineServer')) || 252;
 $('meNick').value = store.raw('lbMineNick') || '';
 $('lookServer').value = 252;
+$('guildServer').value = 252;
 
 $('serverSearch').onsubmit = e => {
   e.preventDefault();
@@ -1090,6 +1107,62 @@ $('serverSearch').onsubmit = e => {
   picked = [server]; store.set('lbServers', picked); limit = PAGE;
   run('#' + server + ' 서버 순위를 불러오는 중입니다.', () => fetchServers([server]));
 };
+
+$('guildSearch').onsubmit = e => {
+  e.preventDefault();
+  if (busy) return;
+  const server = Number($('guildServer').value), guild = $('guildName').value.trim();
+  if (!okServer(server)) { showMsg('서버 번호는 225~256 사이로 입력해 주세요.', true); return; }
+  if (!guild) { showMsg('길드명을 입력해 주세요.', true); return; }
+  run('#' + server + ' ' + guild + ' 길드의 공개 랭킹 데이터를 불러오는 중입니다.', async () => {
+    const load = async () => api('load', { servers: [server], me: me ? me.uid : null, cachedFirst: true });
+    let j = await load();
+    for (const p of j.players) rows.set(p.uid, p);
+    if (j.me) meRow = j.me;
+    let state = (j.servers || []).find(x => x.server === server) || {};
+    const stale = state.rank_at && state.rank_at <= nowS() - RANK_INTERVAL;
+    if (!state.rank_at || stale) {
+      try {
+        const refreshed = await api('ranking', { server: server });
+        j = await load();
+        for (const p of j.players) rows.set(p.uid, p);
+        if (j.me) meRow = j.me;
+        state = (j.servers || []).find(x => x.server === server) || {};
+        if (j.servers) for (const x of j.servers) info[x.server] = x;
+        cron = j.cron || cron;
+        render(); renderGuild(server, guild);
+        return refreshed.message;
+      } catch (err) {
+        if (j.servers) for (const x of j.servers) info[x.server] = x;
+        render(); renderGuild(server, guild);
+        return '저장된 랭킹으로 표시합니다. 최신 랭킹 갱신 실패: ' + err.message;
+      }
+    }
+    if (j.servers) for (const x of j.servers) info[x.server] = x;
+    cron = j.cron || cron;
+    render(); renderGuild(server, guild);
+    return '저장된 공개 랭킹에서 길드원을 찾았습니다.';
+  });
+};
+
+function renderGuild(server, guild) {
+  const key = guild.trim().replace(/^\[|\]$/g, '').toLocaleLowerCase();
+  const matches = Array.from(rows.values()).filter(p => {
+    const tag = String(p.guild || '').trim().replace(/^\[|\]$/g, '').toLocaleLowerCase();
+    return p.server === server && tag && (tag === key || tag.includes(key) || key.includes(tag)) && p.hero != null;
+  });
+  matches.sort((a, b) => Number(b.hero) - Number(a.hero));
+  const out = $('guildList'); out.replaceChildren();
+  $('guildSummary').textContent = matches.length
+    ? '#' + server + ' ' + guild + ' · 공개 상위 100위에서 ' + matches.length + '명 확인'
+    : '#' + server + ' 서버 공개 랭킹에서 해당 길드원을 찾지 못했습니다.';
+  matches.forEach((p, i) => {
+    const e = el('div', '', 'entry');
+    e.append(el('strong', '길드 ' + (i + 1) + '위 · ' + p.nick));
+    e.append(el('div', '영웅 총투력 ' + fmt(p.hero), 'power'));
+    out.append(e);
+  });
+}
 
 $('auth').onsubmit = e => {
   e.preventDefault();
